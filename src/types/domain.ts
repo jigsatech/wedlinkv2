@@ -105,6 +105,7 @@ export interface ThemeEditableConfig {
   verified: boolean;
   verifiedAt?: string;
   fields: EditableFieldItem[];
+  slotMappings?: Record<string, string>;
 }
 
 export interface TemplateFieldRecord {

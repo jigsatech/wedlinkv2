@@ -26,9 +26,12 @@ import {
   ensureSeeded,
 } from './src/db/seed.ts';
 import {
+  canonicalizeEditablePath,
   extractStaticEditableSlotsFromHtml,
   getBuiltinTemplateEditableFields,
   isMeaningfulCustomTemplateField,
+  sanitizeEditableConfig,
+  sanitizeSlotMappings,
 } from './src/lib/templateEditableSchema.ts';
 import {
   extractTemplateZip,
@@ -320,6 +323,7 @@ async function startServer() {
       .where(eq(templateFields.themeId, themeRow.id))
       .orderBy(asc(templateFields.sortOrder), asc(templateFields.label));
     if (rows.length > 0) {
+      const isCustomZip = themeRow.componentKey.startsWith('custom:');
       return rows.filter((r) =>
         isMeaningfulCustomTemplateField({
           fieldKey: r.fieldKey,
@@ -327,6 +331,7 @@ async function startServer() {
           label: r.label,
           sectionName: r.sectionName,
           defaultValue: r.defaultValue,
+          allowDateOrCoupleName: isCustomZip,
         }),
       );
     }
@@ -2428,6 +2433,32 @@ async function startServer() {
       if (typeof req.body?.isActive === 'boolean') {
         updates.isActive = req.body.isActive;
       }
+      if (req.body?.editableConfig !== undefined) {
+        const sanitizedCfg = sanitizeEditableConfig(req.body.editableConfig);
+        if (sanitizedCfg) {
+          updates.editableConfig = sanitizedCfg;
+        }
+      }
+      if (
+        req.body?.slotMappings &&
+        typeof req.body.slotMappings === 'object' &&
+        !Array.isArray(req.body.slotMappings)
+      ) {
+        const cleanMappings = sanitizeSlotMappings(req.body.slotMappings);
+        const baseCfg =
+          (updates.editableConfig as Record<string, unknown> | undefined) ||
+          (existingTheme.editableConfig as Record<string, unknown> | null) ||
+          {};
+        updates.editableConfig = {
+          verified: Boolean(baseCfg.verified ?? true),
+          verifiedAt:
+            typeof baseCfg.verifiedAt === 'string'
+              ? baseCfg.verifiedAt
+              : new Date().toISOString(),
+          fields: Array.isArray(baseCfg.fields) ? baseCfg.fields : [],
+          slotMappings: cleanMappings,
+        };
+      }
 
       let replacedFileCount: number | undefined;
       const zipBase64 = typeof req.body?.zipBase64 === 'string' ? req.body.zipBase64.trim() : '';
@@ -2729,6 +2760,144 @@ async function startServer() {
     } catch (error) {
       console.error('PUT /api/admin/themes/:id/content error:', error);
       res.status(500).json({ error: 'Gagal menyimpan isi template.' });
+    }
+  });
+
+  app.put('/api/admin/themes/:id/fields', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      await ensureSeeded();
+      await ensureThemesEditableColumn();
+      await ensureTemplateTables();
+
+      const id = String(req.params.id || '').trim();
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+        res.status(400).json({ error: 'ID tema tidak valid.' });
+        return;
+      }
+
+      const [themeRow] = await db.select().from(themes).where(eq(themes.id, id)).limit(1);
+      if (!themeRow) {
+        res.status(404).json({ error: 'Tema tidak ditemukan.' });
+        return;
+      }
+
+      const body = req.body ?? {};
+      const isCustomZip = themeRow.componentKey.startsWith('custom:');
+      let updatedThemeRow = themeRow;
+
+      if (Array.isArray(body.fields)) {
+        const rawFields = body.fields.slice(0, 300);
+        const normalized: Array<{
+          fieldKey: string;
+          fieldType: 'text' | 'image';
+          label: string;
+          sectionName: string;
+          defaultValue: string;
+          sortOrder: number;
+        }> = [];
+        const seenKeys = new Set<string>();
+
+        rawFields.forEach((raw: Record<string, unknown>, idx: number) => {
+          const rawKey = String(raw?.fieldKey || raw?.path || '').trim();
+          if (!rawKey || rawKey.length > 160) return;
+
+          const isCustomText = rawKey.startsWith('coupleData.customTexts.');
+          const isCustomImage = rawKey.startsWith('coupleData.customImages.');
+          let fieldKey = rawKey;
+
+          if (isCustomText) {
+            const slotKey = rawKey.slice('coupleData.customTexts.'.length);
+            if (!/^[a-zA-Z0-9_.:-]{1,120}$/.test(slotKey)) return;
+          } else if (isCustomImage) {
+            const slotKey = rawKey.slice('coupleData.customImages.'.length);
+            if (!/^[a-zA-Z0-9_.:-]{1,120}$/.test(slotKey)) return;
+          } else {
+            fieldKey = canonicalizeEditablePath(rawKey);
+            if (!/^[a-zA-Z0-9_.:-]{1,120}$/.test(fieldKey)) return;
+          }
+
+          if (seenKeys.has(fieldKey)) return;
+
+          const rawType = String(raw?.fieldType || raw?.kind || 'text').toLowerCase();
+          const fieldType: 'text' | 'image' =
+            isCustomImage || rawType === 'image' ? 'image' : 'text';
+          const label = String(raw?.label || fieldKey).trim().slice(0, 140) || fieldKey;
+          const sectionName = String(raw?.sectionName || raw?.section || 'Umum').trim().slice(0, 80) || 'Umum';
+          const rawDefault = String(
+            raw?.defaultValue ?? raw?.sampleText ?? raw?.sampleImageUrl ?? '',
+          ).trim();
+          const defaultValue =
+            fieldType === 'image'
+              ? isSafeMediaOrHttpUrl(rawDefault)
+                ? rawDefault.slice(0, 1000)
+                : ''
+              : rawDefault.slice(0, 1500);
+
+          if (
+            (isCustomText || isCustomImage) &&
+            !isMeaningfulCustomTemplateField({
+              fieldKey,
+              fieldType,
+              label,
+              sectionName,
+              defaultValue,
+              allowDateOrCoupleName: isCustomZip,
+            })
+          ) {
+            return;
+          }
+
+          seenKeys.add(fieldKey);
+          normalized.push({
+            fieldKey,
+            fieldType,
+            label,
+            sectionName,
+            defaultValue,
+            sortOrder: idx,
+          });
+        });
+
+        if (normalized.length > 0) {
+          await upsertTemplateFields(themeRow.id, normalized, {
+            replace: body.replace !== false,
+          });
+        }
+      }
+
+      if (
+        body.slotMappings &&
+        typeof body.slotMappings === 'object' &&
+        !Array.isArray(body.slotMappings)
+      ) {
+        const cleanMappings = sanitizeSlotMappings(body.slotMappings);
+        const existingCfg =
+          (themeRow.editableConfig as Record<string, unknown> | null) || {};
+        const nextEditableConfig = {
+          verified: true,
+          verifiedAt: new Date().toISOString(),
+          fields: Array.isArray(existingCfg.fields) ? existingCfg.fields : [],
+          slotMappings: cleanMappings,
+        };
+        const [savedTheme] = await db
+          .update(themes)
+          .set({ editableConfig: nextEditableConfig })
+          .where(eq(themes.id, themeRow.id))
+          .returning();
+        if (savedTheme) {
+          updatedThemeRow = savedTheme;
+        }
+      }
+
+      const freshFields = await getTemplateFieldsForTheme(updatedThemeRow);
+      res.json({
+        templateFields: freshFields,
+        editableConfig: updatedThemeRow.editableConfig || null,
+        theme: updatedThemeRow,
+      });
+    } catch (error) {
+      console.error('PUT /api/admin/themes/:id/fields error:', error);
+      res.status(500).json({ error: 'Gagal menyinkronkan kolom template.' });
     }
   });
 

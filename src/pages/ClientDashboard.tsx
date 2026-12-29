@@ -497,47 +497,65 @@ export default function ClientDashboard() {
     },
     [templateFields.length, templateFieldKeySet],
   );
+  const mappedCustomKeys = useMemo(() => {
+    const raw = invitation?.theme?.editableConfig?.slotMappings;
+    if (!raw || typeof raw !== 'object') return new Set<string>();
+    return new Set(
+      Object.entries(raw)
+        .filter(([, target]) => typeof target === 'string' && target.trim().length > 0)
+        .map(([key]) => key),
+    );
+  }, [invitation?.theme?.editableConfig?.slotMappings]);
   const enabledCustomTextFields = useMemo(
     () =>
       templateFields
-        .filter(
-          (f) =>
-            f.fieldType === 'text' &&
-            f.fieldKey.startsWith('coupleData.customTexts.') &&
-            isMeaningfulCustomTemplateField({
-              fieldKey: f.fieldKey,
-              fieldType: 'text',
-              label: f.label,
-              sectionName: f.sectionName,
-              defaultValue: f.defaultValue,
-              coupleContext: {
-                groomNickname: invitation?.coupleData?.groom?.nickname,
-                brideNickname: invitation?.coupleData?.bride?.nickname,
-                groomFullName: invitation?.coupleData?.groom?.fullName,
-                brideFullName: invitation?.coupleData?.bride?.fullName,
-                weddingDateLabel: invitation?.coupleData?.weddingDateLabel,
-              },
-            }),
-        )
+        .filter((f) => {
+          if (f.fieldType !== 'text' || !f.fieldKey.startsWith('coupleData.customTexts.')) {
+            return false;
+          }
+          const slotKey = f.fieldKey.slice('coupleData.customTexts.'.length);
+          if (mappedCustomKeys.has(slotKey)) return false;
+          return isMeaningfulCustomTemplateField({
+            fieldKey: f.fieldKey,
+            fieldType: 'text',
+            label: f.label,
+            sectionName: f.sectionName,
+            defaultValue: f.defaultValue,
+            allowDateOrCoupleName: isCustomZipThemeActive,
+            coupleContext: {
+              groomNickname: invitation?.coupleData?.groom?.nickname,
+              brideNickname: invitation?.coupleData?.bride?.nickname,
+              groomFullName: invitation?.coupleData?.groom?.fullName,
+              brideFullName: invitation?.coupleData?.bride?.fullName,
+              weddingDateLabel: invitation?.coupleData?.weddingDateLabel,
+            },
+          });
+        })
         .map((f) => ({
           path: f.fieldKey,
           label: f.label,
           section: f.sectionName,
           sampleText: f.defaultValue || undefined,
         })),
-    [templateFields, invitation?.coupleData],
+    [templateFields, invitation?.coupleData, isCustomZipThemeActive, mappedCustomKeys],
   );
   const enabledCustomImageFields = useMemo(
     () =>
       templateFields
-        .filter((f) => f.fieldType === 'image' && f.fieldKey.startsWith('coupleData.customImages.'))
+        .filter((f) => {
+          if (f.fieldType !== 'image' || !f.fieldKey.startsWith('coupleData.customImages.')) {
+            return false;
+          }
+          const slotKey = f.fieldKey.slice('coupleData.customImages.'.length);
+          return !mappedCustomKeys.has(slotKey);
+        })
         .map((f) => ({
           path: f.fieldKey,
           label: f.label,
           section: f.sectionName,
           sampleImageUrl: f.defaultValue || undefined,
         })),
-    [templateFields],
+    [templateFields, mappedCustomKeys],
   );
   const hasUnsavedChanges = useMemo(() => {
     if (!invitation) return false;
@@ -1241,17 +1259,23 @@ export default function ClientDashboard() {
               const allCategorized: CategorizedCustomField[] = templateFields
                 .filter((f) => {
                   if (f.fieldType === 'image') {
-                    return f.fieldKey.startsWith('coupleData.customImages.');
+                    if (!f.fieldKey.startsWith('coupleData.customImages.')) return false;
+                    const imgKey = f.fieldKey.slice('coupleData.customImages.'.length);
+                    return !mappedCustomKeys.has(imgKey);
                   }
                   if (!f.fieldKey.startsWith('coupleData.customTexts.')) {
                     return false;
                   }
                   const customKey = f.fieldKey.slice('coupleData.customTexts.'.length);
+                  if (mappedCustomKeys.has(customKey)) {
+                    return false;
+                  }
                   const currentVal = invitation.coupleData.customTexts?.[customKey];
                   if (
-                    isDateOrCoupleNameText(f.defaultValue || '', coupleCtx) ||
-                    isDateOrCoupleNameText(f.label || '', coupleCtx) ||
-                    (currentVal && isDateOrCoupleNameText(currentVal, coupleCtx))
+                    !isCustomZipThemeActive &&
+                    (isDateOrCoupleNameText(f.defaultValue || '', coupleCtx) ||
+                      isDateOrCoupleNameText(f.label || '', coupleCtx) ||
+                      (currentVal && isDateOrCoupleNameText(currentVal, coupleCtx)))
                   ) {
                     return false;
                   }
@@ -1261,6 +1285,7 @@ export default function ClientDashboard() {
                     label: f.label,
                     sectionName: f.sectionName,
                     defaultValue: f.defaultValue,
+                    allowDateOrCoupleName: isCustomZipThemeActive,
                     coupleContext: coupleCtx,
                   });
                 })

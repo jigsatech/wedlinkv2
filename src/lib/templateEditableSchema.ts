@@ -309,6 +309,84 @@ export function canonicalizeEditablePath(rawPath: string): string {
   return path;
 }
 
+export const STANDARD_SLOT_MAPPING_OPTIONS: Array<{
+  value: string;
+  label: string;
+  kind: 'text' | 'image' | 'any';
+  group: string;
+}> = [
+  { value: 'guestName', label: 'Nama Tamu (?to= / ?kepada=)', kind: 'text', group: 'Tamu & Sampul' },
+  { value: 'coupleData.weddingDateLabel', label: 'Tanggal Utama Pernikahan', kind: 'text', group: 'Tamu & Sampul' },
+  { value: 'coupleData.city', label: 'Kota / Lokasi Acara', kind: 'text', group: 'Tamu & Sampul' },
+  { value: 'coupleData.greetingText', label: 'Salam Pembuka', kind: 'text', group: 'Tamu & Sampul' },
+  { value: 'coupleData.heroSubtitle', label: 'Subjudul Sampul', kind: 'text', group: 'Tamu & Sampul' },
+  { value: 'coupleData.openingQuote', label: 'Kutipan / Ayat Pembuka', kind: 'text', group: 'Tamu & Sampul' },
+  { value: 'coupleData.quoteSource', label: 'Sumber Kutipan', kind: 'text', group: 'Tamu & Sampul' },
+  { value: 'coupleData.closingGreeting', label: 'Salam Penutup', kind: 'text', group: 'Tamu & Sampul' },
+  { value: 'coupleData.closingMessage', label: 'Pesan Penutup', kind: 'text', group: 'Tamu & Sampul' },
+  { value: 'coupleData.groom.nickname', label: 'Nama Panggilan Pria', kind: 'text', group: 'Mempelai Pria' },
+  { value: 'coupleData.groom.fullName', label: 'Nama Lengkap Pria', kind: 'text', group: 'Mempelai Pria' },
+  { value: 'coupleData.groom.childOrder', label: 'Urutan Putra (Mempelai Pria)', kind: 'text', group: 'Mempelai Pria' },
+  { value: 'coupleData.groom.fatherName', label: 'Nama Ayah Mempelai Pria', kind: 'text', group: 'Mempelai Pria' },
+  { value: 'coupleData.groom.motherName', label: 'Nama Ibu Mempelai Pria', kind: 'text', group: 'Mempelai Pria' },
+  { value: 'coupleData.groom.instagram', label: 'Instagram Mempelai Pria', kind: 'text', group: 'Mempelai Pria' },
+  { value: 'coupleData.bride.nickname', label: 'Nama Panggilan Wanita', kind: 'text', group: 'Mempelai Wanita' },
+  { value: 'coupleData.bride.fullName', label: 'Nama Lengkap Wanita', kind: 'text', group: 'Mempelai Wanita' },
+  { value: 'coupleData.bride.childOrder', label: 'Urutan Putri (Mempelai Wanita)', kind: 'text', group: 'Mempelai Wanita' },
+  { value: 'coupleData.bride.fatherName', label: 'Nama Ayah Mempelai Wanita', kind: 'text', group: 'Mempelai Wanita' },
+  { value: 'coupleData.bride.motherName', label: 'Nama Ibu Mempelai Wanita', kind: 'text', group: 'Mempelai Wanita' },
+  { value: 'coupleData.bride.instagram', label: 'Instagram Mempelai Wanita', kind: 'text', group: 'Mempelai Wanita' },
+  { value: 'eventsData.0.title', label: 'Judul Acara 1 (Akad)', kind: 'text', group: 'Acara 1 (Akad)' },
+  { value: 'eventsData.0.date', label: 'Tanggal Acara 1 (Akad)', kind: 'text', group: 'Acara 1 (Akad)' },
+  { value: 'eventsData.0.startTime', label: 'Jam Mulai Acara 1', kind: 'text', group: 'Acara 1 (Akad)' },
+  { value: 'eventsData.0.endTime', label: 'Jam Selesai Acara 1', kind: 'text', group: 'Acara 1 (Akad)' },
+  { value: 'eventsData.0.venueName', label: 'Nama Venue Acara 1 (Akad)', kind: 'text', group: 'Acara 1 (Akad)' },
+  { value: 'eventsData.0.address', label: 'Alamat Acara 1 (Akad)', kind: 'text', group: 'Acara 1 (Akad)' },
+  { value: 'eventsData.0.mapsUrl', label: 'Link GMaps Acara 1 (Akad)', kind: 'text', group: 'Acara 1 (Akad)' },
+  { value: 'eventsData.1.title', label: 'Judul Acara 2 (Resepsi)', kind: 'text', group: 'Acara 2 (Resepsi)' },
+  { value: 'eventsData.1.date', label: 'Tanggal Acara 2 (Resepsi)', kind: 'text', group: 'Acara 2 (Resepsi)' },
+  { value: 'eventsData.1.startTime', label: 'Jam Mulai Acara 2', kind: 'text', group: 'Acara 2 (Resepsi)' },
+  { value: 'eventsData.1.endTime', label: 'Jam Selesai Acara 2', kind: 'text', group: 'Acara 2 (Resepsi)' },
+  { value: 'eventsData.1.venueName', label: 'Nama Venue Acara 2 (Resepsi)', kind: 'text', group: 'Acara 2 (Resepsi)' },
+  { value: 'eventsData.1.address', label: 'Alamat Acara 2 (Resepsi)', kind: 'text', group: 'Acara 2 (Resepsi)' },
+  { value: 'eventsData.1.mapsUrl', label: 'Link GMaps Acara 2 (Resepsi)', kind: 'text', group: 'Acara 2 (Resepsi)' },
+  { value: 'giftsData.banks.0.bankName', label: 'Nama Bank 1', kind: 'text', group: 'Amplop Digital' },
+  { value: 'giftsData.banks.0.accountNumber', label: 'No. Rekening 1', kind: 'text', group: 'Amplop Digital' },
+  { value: 'giftsData.banks.0.accountHolder', label: 'Atas Nama Rekening 1', kind: 'text', group: 'Amplop Digital' },
+  { value: 'giftsData.banks.1.bankName', label: 'Nama Bank 2', kind: 'text', group: 'Amplop Digital' },
+  { value: 'giftsData.banks.1.accountNumber', label: 'No. Rekening 2', kind: 'text', group: 'Amplop Digital' },
+  { value: 'giftsData.banks.1.accountHolder', label: 'Atas Nama Rekening 2', kind: 'text', group: 'Amplop Digital' },
+  { value: 'giftsData.recipientName', label: 'Nama Penerima Kado Fisik', kind: 'text', group: 'Amplop Digital' },
+  { value: 'giftsData.physicalAddress', label: 'Alamat Kado Fisik', kind: 'text', group: 'Amplop Digital' },
+  { value: 'coverImageUrl', label: 'Foto Sampul Utama', kind: 'image', group: 'Foto Standar' },
+  { value: 'coupleData.groom.photoUrl', label: 'Foto Mempelai Pria', kind: 'image', group: 'Foto Standar' },
+  { value: 'coupleData.bride.photoUrl', label: 'Foto Mempelai Wanita', kind: 'image', group: 'Foto Standar' },
+  { value: 'giftsData.qrisUrl', label: 'Gambar QRIS', kind: 'image', group: 'Foto Standar' },
+  { value: 'gallery.0.imageUrl', label: 'Foto Galeri #1', kind: 'image', group: 'Foto Standar' },
+  { value: 'gallery.1.imageUrl', label: 'Foto Galeri #2', kind: 'image', group: 'Foto Standar' },
+  { value: 'gallery.2.imageUrl', label: 'Foto Galeri #3', kind: 'image', group: 'Foto Standar' },
+  { value: 'gallery.3.imageUrl', label: 'Foto Galeri #4', kind: 'image', group: 'Foto Standar' },
+];
+
+const ALLOWED_SLOT_MAPPING_TARGETS = new Set(STANDARD_SLOT_MAPPING_OPTIONS.map((o) => o.value));
+
+export function sanitizeSlotMappings(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const clean: Record<string, string> = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (count >= 250) break;
+    const key = String(k || '').trim();
+    const target = String(v || '').trim();
+    if (!key || !target) continue;
+    if (!/^[a-zA-Z0-9_.:-]{1,120}$/.test(key)) continue;
+    if (!ALLOWED_SLOT_MAPPING_TARGETS.has(target)) continue;
+    clean[key] = target;
+    count++;
+  }
+  return clean;
+}
+
 export function sanitizeEditableConfig(raw: unknown): ThemeEditableConfig | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
@@ -350,6 +428,8 @@ export function sanitizeEditableConfig(raw: unknown): ThemeEditableConfig | null
     });
   }
 
+  const slotMappings = sanitizeSlotMappings(obj.slotMappings);
+
   return {
     verified: Boolean(obj.verified ?? true),
     verifiedAt:
@@ -357,6 +437,7 @@ export function sanitizeEditableConfig(raw: unknown): ThemeEditableConfig | null
         ? obj.verifiedAt.trim()
         : new Date().toISOString(),
     fields,
+    ...(Object.keys(slotMappings).length > 0 ? { slotMappings } : {}),
   };
 }
 
@@ -512,6 +593,7 @@ export function isMeaningfulCustomTemplateField(params: {
   label?: string;
   sectionName?: string;
   defaultValue?: string;
+  allowDateOrCoupleName?: boolean;
   coupleContext?: {
     groomNickname?: string;
     brideNickname?: string;
@@ -547,12 +629,14 @@ export function isMeaningfulCustomTemplateField(params: {
   const textToCheck = (rawSample || rawLabel).trim();
   if (!textToCheck) return true;
 
-  // If the field is a couple name or date, it is already filled via standard form (no need to edit in custom columns)
-  if (isDateOrCoupleNameText(textToCheck, params.coupleContext)) {
-    return false;
-  }
-  if (params.label && isDateOrCoupleNameText(params.label, params.coupleContext)) {
-    return false;
+  // If the field is a couple name or date, hide only when caller does not explicitly allow manual fallback
+  if (!params.allowDateOrCoupleName) {
+    if (isDateOrCoupleNameText(textToCheck, params.coupleContext)) {
+      return false;
+    }
+    if (params.label && isDateOrCoupleNameText(params.label, params.coupleContext)) {
+      return false;
+    }
   }
 
   const lower = textToCheck.toLowerCase().replace(/[.!,:;…]+$/g, '').trim();
@@ -757,7 +841,7 @@ export function extractStaticEditableSlotsFromHtml(
     }
   }
 
-  // Detect Google Maps links
+  // Detect Google Maps links (<a href=...>) and Google Maps embeds (<iframe src=...>)
   const mapHrefRegex = /<a\b[^>]*\bhref=["'](https?:\/\/[^"']*(?:google\.com\/maps|maps\.app\.goo\.gl|goo\.gl\/maps)[^"']*)["']/gi;
   let mapCount = 0;
   while ((m = mapHrefRegex.exec(indexHtml)) !== null && mapCount < 6) {
@@ -767,6 +851,22 @@ export function extractStaticEditableSlotsFromHtml(
         `coupleData.customTexts.link_gmaps_${mapCount}`,
         'text',
         mapCount === 1 ? 'Link Google Maps' : `Link Google Maps #${mapCount}`,
+        'Lokasi & Link Gmaps',
+        m[1].trim(),
+      ),
+    );
+  }
+
+  const mapIframeRegex = /<iframe\b[^>]*\bsrc=["']([^"']*(?:google\.com\/maps|maps\.google\.com)[^"']*)["']/gi;
+  let mapEmbedCount = 0;
+  while ((m = mapIframeRegex.exec(indexHtml)) !== null && mapCount < 10) {
+    mapCount++;
+    mapEmbedCount++;
+    pushField(
+      item(
+        `coupleData.customTexts.link_gmaps_${mapCount}`,
+        'text',
+        mapEmbedCount === 1 ? 'Embed Peta Google Maps' : `Embed Peta Google Maps #${mapEmbedCount}`,
         'Lokasi & Link Gmaps',
         m[1].trim(),
       ),

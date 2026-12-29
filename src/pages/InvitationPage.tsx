@@ -165,7 +165,7 @@ export default function InvitationPage() {
   const { slug } = useParams<{ slug: string }>();
   const [searchParams] = useSearchParams();
   const { authFetch } = useAuth();
-  const guestParam = searchParams.get('to') || '';
+  const guestParam = searchParams.get('to') || searchParams.get('kepada') || '';
   const isPreview = searchParams.get('preview') === '1';
   const initialEditParam = searchParams.get('edit') === '1';
   const isEmbedded = useMemo(() => {

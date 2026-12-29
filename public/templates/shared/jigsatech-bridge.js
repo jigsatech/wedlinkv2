@@ -3840,6 +3840,183 @@
     return url;
   }
 
+  function toEmbedMapUrl(rawUrl) {
+    var url = safeUrl(rawUrl);
+    if (!url || !/^https?:\/\//i.test(url)) return '';
+    try {
+      var parsed = new URL(url);
+      var host = parsed.hostname.toLowerCase();
+      var isGoogleMapsHost =
+        host === 'maps.google.com' ||
+        host === 'www.google.com' ||
+        host === 'google.com' ||
+        host.endsWith('.google.com') ||
+        host === 'maps.app.goo.gl' ||
+        host === 'goo.gl';
+      if (!isGoogleMapsHost) return '';
+      if (
+        parsed.pathname.indexOf('/maps/embed') !== -1 ||
+        parsed.searchParams.get('output') === 'embed'
+      ) {
+        return url;
+      }
+      var qParam = parsed.searchParams.get('q') || parsed.searchParams.get('query');
+      if (qParam) {
+        return 'https://maps.google.com/maps?q=' + encodeURIComponent(qParam) + '&output=embed';
+      }
+      var atMatch = parsed.pathname.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/);
+      if (atMatch && atMatch[1] && atMatch[2]) {
+        return 'https://maps.google.com/maps?q=' + encodeURIComponent(atMatch[1] + ',' + atMatch[2]) + '&output=embed';
+      }
+      var placeMatch = parsed.pathname.match(/\/maps\/place\/([^/]+)/);
+      if (placeMatch && placeMatch[1]) {
+        var decodedPlace = decodeURIComponent(placeMatch[1].replace(/\+/g, ' '));
+        return 'https://maps.google.com/maps?q=' + encodeURIComponent(decodedPlace) + '&output=embed';
+      }
+      return '';
+    } catch (_e) {
+      return '';
+    }
+  }
+
+  function resolveStandardPathValue(invData, standardPath) {
+    if (!standardPath || typeof standardPath !== 'string') return '';
+    if (standardPath === 'guestName') {
+      return guestParam || 'Tamu Kehormatan';
+    }
+    if (!invData || typeof invData !== 'object') return '';
+    var parts = standardPath.split('.');
+    var cur = invData;
+    for (var i = 0; i < parts.length; i++) {
+      if (cur == null) return '';
+      var seg = parts[i];
+      if (/^\d+$/.test(seg) && Array.isArray(cur)) {
+        cur = cur[Number(seg)];
+      } else {
+        cur = cur[seg];
+      }
+    }
+    if (cur == null || typeof cur === 'object') return '';
+    var str = String(cur).trim();
+    if (!str) return '';
+    if (standardPath.slice(-5) === '.date' && /^\d{4}-\d{2}-\d{2}$/.test(str)) {
+      return formatIndoDate(str) || str;
+    }
+    return str;
+  }
+
+  function applySlotMappings(data) {
+    if (!data || !data.theme || !data.theme.editableConfig) return;
+    var slotMappings = data.theme.editableConfig.slotMappings;
+    if (!slotMappings || typeof slotMappings !== 'object') return;
+
+    Object.keys(slotMappings).forEach(function (customKey) {
+      var standardPath = slotMappings[customKey];
+      if (typeof standardPath !== 'string' || !standardPath.trim()) return;
+      standardPath = standardPath.trim();
+      var val = resolveStandardPathValue(data, standardPath);
+
+      var textNodes = document.querySelectorAll(
+        '[data-jt-auto-key="' + customKey + '"], [data-jt-path="coupleData.customTexts.' + customKey + '"]'
+      );
+      for (var i = 0; i < textNodes.length; i++) {
+        var node = textNodes[i];
+        if (!node.getAttribute('data-jt-auto-key')) {
+          node.setAttribute('data-jt-auto-key', customKey);
+        }
+        node.setAttribute('data-jt-mapped-path', standardPath);
+        if (standardPath !== 'guestName') {
+          node.setAttribute('data-jt-path', standardPath);
+        }
+        if (val && document.activeElement !== node) {
+          if (val.indexOf('\n') !== -1 || hasOnlyBrChildren(node)) {
+            var nextHtml = textToHtmlWithBr(val);
+            if (node.innerHTML !== nextHtml) node.innerHTML = nextHtml;
+          } else if (node.textContent !== val) {
+            node.textContent = val;
+          }
+        }
+      }
+
+      var hrefNodes = document.querySelectorAll(
+        '[data-jt-href-key="' + customKey + '"], [data-jt-href-path="coupleData.customTexts.' + customKey + '"]'
+      );
+      var safeHref = safeUrl(val);
+      for (var h = 0; h < hrefNodes.length; h++) {
+        if (!hrefNodes[h].getAttribute('data-jt-href-key')) {
+          hrefNodes[h].setAttribute('data-jt-href-key', customKey);
+        }
+        hrefNodes[h].setAttribute('data-jt-mapped-path', standardPath);
+        if (standardPath !== 'guestName') {
+          hrefNodes[h].setAttribute('data-jt-href-path', standardPath);
+        }
+        if (safeHref && hrefNodes[h].getAttribute('href') !== safeHref) {
+          hrefNodes[h].setAttribute('href', safeHref);
+        }
+      }
+
+      var srcNodes = document.querySelectorAll(
+        '[data-jt-src-key="' + customKey + '"], [data-jt-src-path="coupleData.customTexts.' + customKey + '"]'
+      );
+      for (var s = 0; s < srcNodes.length; s++) {
+        if (!srcNodes[s].getAttribute('data-jt-src-key')) {
+          srcNodes[s].setAttribute('data-jt-src-key', customKey);
+        }
+        srcNodes[s].setAttribute('data-jt-mapped-path', standardPath);
+        if (standardPath !== 'guestName') {
+          srcNodes[s].setAttribute('data-jt-src-path', standardPath);
+        }
+        if (safeHref) {
+          var sTag = String(srcNodes[s].tagName || '').toUpperCase();
+          var isMapSlot =
+            customKey.indexOf('link_gmaps') === 0 ||
+            standardPath.indexOf('mapsUrl') !== -1 ||
+            standardPath.indexOf('maps_url') !== -1;
+          var targetSrc =
+            sTag === 'IFRAME'
+              ? isMapSlot
+                ? toEmbedMapUrl(safeHref)
+                : toEmbedVideoUrl(safeHref)
+              : safeHref;
+          if (targetSrc && srcNodes[s].getAttribute('src') !== targetSrc) {
+            srcNodes[s].setAttribute('src', targetSrc);
+          }
+        }
+      }
+
+      var imgNodes = document.querySelectorAll(
+        'img[data-jt-img-key="' + customKey + '"], img[data-jt-img-path="coupleData.customImages.' + customKey + '"]'
+      );
+      for (var j = 0; j < imgNodes.length; j++) {
+        if (!imgNodes[j].getAttribute('data-jt-img-key')) {
+          imgNodes[j].setAttribute('data-jt-img-key', customKey);
+        }
+        imgNodes[j].setAttribute('data-jt-mapped-path', standardPath);
+        imgNodes[j].setAttribute('data-jt-img-path', standardPath);
+        if (safeHref && imgNodes[j].getAttribute('src') !== safeHref) {
+          imgNodes[j].setAttribute('src', safeHref);
+        }
+      }
+
+      var bgNodes = document.querySelectorAll(
+        '[data-jt-bg-key="' + customKey + '"], [data-jt-bg-path="coupleData.customImages.' + customKey + '"]'
+      );
+      if (bgNodes.length > 0) {
+        var quotedUrl = safeHref ? 'url("' + safeHref.replace(/"/g, '%22') + '")' : '';
+        for (var b = 0; b < bgNodes.length; b++) {
+          if (!bgNodes[b].getAttribute('data-jt-bg-key')) {
+            bgNodes[b].setAttribute('data-jt-bg-key', customKey);
+          }
+          bgNodes[b].setAttribute('data-jt-mapped-path', standardPath);
+          bgNodes[b].setAttribute('data-jt-bg-path', standardPath);
+          if (quotedUrl && extractCssBgUrl(bgNodes[b]) !== safeHref) {
+            bgNodes[b].style.setProperty('background-image', quotedUrl, 'important');
+          }
+        }
+      }
+    });
+  }
+
   function applyCustomOverrides(data) {
     if (!data || !data.coupleData) return;
     var customTexts = data.coupleData.customTexts;
@@ -3865,7 +4042,7 @@
         var nextHref = safeUrl(val);
         if (nextHref) {
           var hrefNodes = document.querySelectorAll(
-            '[data-jt-href-path="coupleData.customTexts.' + k + '"]'
+            '[data-jt-href-key="' + k + '"], [data-jt-href-path="coupleData.customTexts.' + k + '"]'
           );
           for (var h = 0; h < hrefNodes.length; h++) {
             if (hrefNodes[h].getAttribute('href') !== nextHref) {
@@ -3873,11 +4050,17 @@
             }
           }
           var srcNodes = document.querySelectorAll(
-            '[data-jt-src-path="coupleData.customTexts.' + k + '"]'
+            '[data-jt-src-key="' + k + '"], [data-jt-src-path="coupleData.customTexts.' + k + '"]'
           );
           for (var s = 0; s < srcNodes.length; s++) {
             var tag = String(srcNodes[s].tagName || '').toUpperCase();
-            var targetSrc = tag === 'IFRAME' ? toEmbedVideoUrl(nextHref) : nextHref;
+            var isMapKey = k.indexOf('link_gmaps') === 0 || k.indexOf('maps_url') !== -1;
+            var targetSrc =
+              tag === 'IFRAME'
+                ? isMapKey
+                  ? toEmbedMapUrl(nextHref)
+                  : toEmbedVideoUrl(nextHref)
+                : nextHref;
             if (targetSrc && srcNodes[s].getAttribute('src') !== targetSrc) {
               srcNodes[s].setAttribute('src', targetSrc);
               if (tag === 'SOURCE' && srcNodes[s].parentElement && srcNodes[s].parentElement.load) {
@@ -4254,19 +4437,39 @@
         }
       }
 
-      // Pass 3C: Editable Google Maps links & Video embeds (common in custom ZIP templates)
+      // Pass 3C: Editable Google Maps links, Google Maps iframe embeds & Video embeds
       var mapLinks = document.querySelectorAll(
         'a[href*="google.com/maps"], a[href*="maps.app.goo.gl"], a[href*="goo.gl/maps"]'
       );
-      for (var mi = 0; mi < mapLinks.length && mi < 6; mi++) {
+      var mapSlotIndex = 0;
+      for (var mi = 0; mi < mapLinks.length && mapSlotIndex < 6; mi++) {
+        mapSlotIndex++;
+        var linkKey = 'link_gmaps_' + mapSlotIndex;
+        if (!mapLinks[mi].getAttribute('data-jt-href-key')) {
+          mapLinks[mi].setAttribute('data-jt-href-key', linkKey);
+        }
         if (!mapLinks[mi].getAttribute('data-jt-href-path')) {
-          mapLinks[mi].setAttribute(
-            'data-jt-href-path',
-            'coupleData.customTexts.link_gmaps_' + (mi + 1)
-          );
+          mapLinks[mi].setAttribute('data-jt-href-path', 'coupleData.customTexts.' + linkKey);
           mapLinks[mi].setAttribute(
             'data-jt-href-label',
             mi === 0 ? 'Link Google Maps' : 'Link Google Maps #' + (mi + 1)
+          );
+        }
+      }
+      var mapIframes = document.querySelectorAll(
+        'iframe[src*="google.com/maps"], iframe[src*="maps.google.com"]'
+      );
+      for (var mei = 0; mei < mapIframes.length && mapSlotIndex < 10; mei++) {
+        mapSlotIndex++;
+        var mapEmbedKey = 'link_gmaps_' + mapSlotIndex;
+        if (!mapIframes[mei].getAttribute('data-jt-src-key')) {
+          mapIframes[mei].setAttribute('data-jt-src-key', mapEmbedKey);
+        }
+        if (!mapIframes[mei].getAttribute('data-jt-src-path')) {
+          mapIframes[mei].setAttribute('data-jt-src-path', 'coupleData.customTexts.' + mapEmbedKey);
+          mapIframes[mei].setAttribute(
+            'data-jt-src-label',
+            mei === 0 ? 'Embed Peta Google Maps' : 'Embed Peta Google Maps #' + (mei + 1)
           );
         }
       }
@@ -4274,11 +4477,12 @@
         'iframe[src*="youtube.com"], iframe[src*="youtu.be"], iframe[src*="vimeo.com"], video[src], video source[src]'
       );
       for (var vi = 0; vi < vidEls.length && vi < 4; vi++) {
+        var vidKey = 'link_video_' + (vi + 1);
+        if (!vidEls[vi].getAttribute('data-jt-src-key')) {
+          vidEls[vi].setAttribute('data-jt-src-key', vidKey);
+        }
         if (!vidEls[vi].getAttribute('data-jt-src-path')) {
-          vidEls[vi].setAttribute(
-            'data-jt-src-path',
-            'coupleData.customTexts.link_video_' + (vi + 1)
-          );
+          vidEls[vi].setAttribute('data-jt-src-path', 'coupleData.customTexts.' + vidKey);
           vidEls[vi].setAttribute(
             'data-jt-src-label',
             vi === 0 ? 'Link Video / YouTube' : 'Link Video #' + (vi + 1)
@@ -4286,6 +4490,7 @@
         }
       }
 
+      applySlotMappings(effectiveData);
       applyCustomOverrides(effectiveData);
     } finally {
       isApplyingAutoDom = false;
@@ -5195,19 +5400,22 @@
 
     // Traverse all editable elements in true visual top-to-bottom DOM order matching the preview
     var orderedNodes = document.querySelectorAll(
-      '[data-jt-img-path], [data-jt-bg-path], [data-jt-href-path], [data-jt-src-path], [data-jt-path]'
+      '[data-jt-img-path], [data-jt-img-key], [data-jt-bg-path], [data-jt-bg-key], [data-jt-href-path], [data-jt-href-key], [data-jt-src-path], [data-jt-src-key], [data-jt-path], [data-jt-auto-key]'
     );
     for (var n = 0; n < orderedNodes.length; n++) {
       var node = orderedNodes[n];
-      var iPath = node.getAttribute('data-jt-img-path');
+      var iKey = node.getAttribute('data-jt-img-key');
+      var iPath = iKey ? 'coupleData.customImages.' + iKey : node.getAttribute('data-jt-img-path');
       if (iPath) {
         register(iPath, 'image', node, undefined, node.getAttribute('src') || '');
       }
-      var bPath = node.getAttribute('data-jt-bg-path');
+      var bKey = node.getAttribute('data-jt-bg-key');
+      var bPath = bKey ? 'coupleData.customImages.' + bKey : node.getAttribute('data-jt-bg-path');
       if (bPath) {
         register(bPath, 'image', node, undefined, extractCssBgUrl(node));
       }
-      var hPath = node.getAttribute('data-jt-href-path');
+      var hKey = node.getAttribute('data-jt-href-key');
+      var hPath = hKey ? 'coupleData.customTexts.' + hKey : node.getAttribute('data-jt-href-path');
       if (hPath) {
         register(
           hPath,
@@ -5221,24 +5429,30 @@
             : getPreviewSectionName(node, 'text')
         );
       }
-      var sPath = node.getAttribute('data-jt-src-path');
+      var sKey = node.getAttribute('data-jt-src-key');
+      var sPath = sKey ? 'coupleData.customTexts.' + sKey : node.getAttribute('data-jt-src-path');
       if (sPath) {
+        var isMapSrc = sPath.indexOf('link_gmaps') !== -1;
         register(
           sPath,
           'text',
           node,
           node.getAttribute('src') || '',
           undefined,
-          node.getAttribute('data-jt-src-label') || 'Link Video / YouTube',
+          node.getAttribute('data-jt-src-label') ||
+            (isMapSrc ? 'Embed Peta Google Maps' : 'Link Video / YouTube'),
           getPreviewSectionName(node, 'text') === 'Konten Lainnya'
-            ? 'Video'
+            ? isMapSrc
+              ? 'Acara & Lokasi'
+              : 'Video'
             : getPreviewSectionName(node, 'text')
         );
       }
-      var tPath = node.getAttribute('data-jt-path');
+      var aKey = node.getAttribute('data-jt-auto-key');
+      var tPath = aKey ? 'coupleData.customTexts.' + aKey : node.getAttribute('data-jt-path');
       if (tPath) {
         var txt = (node.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 160);
-        if (txt && (isInspectMode || isMeaningfulSchemaText(txt, node, tPath))) {
+        if (txt && (isInspectMode || forceReplace || isMeaningfulSchemaText(txt, node, tPath))) {
           register(tPath, 'text', node, txt, undefined);
         }
       }
@@ -5251,7 +5465,7 @@
       if (global.parent && global.parent !== global) {
         global.parent.postMessage(
           {
-            type: isInspectMode ? 'jigsatech:inspect-report' : 'jigsatech:template-schema',
+            type: isInspectMode && !forceReplace ? 'jigsatech:inspect-report' : 'jigsatech:template-schema',
             title: document.title || '',
             replace: Boolean(forceReplace || isCustomZipPath),
             isCustomZip: isCustomZipPath,

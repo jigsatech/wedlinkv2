@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Calendar,
@@ -8,11 +8,13 @@ import {
   Heart,
   Image as ImageIcon,
   Layers,
+  Link2,
   Loader2,
   Music,
   Plus,
   RefreshCw,
   Save,
+  ScanSearch,
   Trash2,
   Upload,
   Users,
@@ -20,6 +22,7 @@ import {
 import { SafeImage } from './SafeImage.tsx';
 import { DEFAULT_MUSIC_TRACKS } from '../constants/assets.ts';
 import { uploadAudioFile, uploadCompressedImage } from '../lib/mediaUpload.ts';
+import { STANDARD_SLOT_MAPPING_OPTIONS } from '../lib/templateEditableSchema.ts';
 import type {
   BankAccount,
   CoupleData,
@@ -144,12 +147,30 @@ export const AdminThemeContentEditor: React.FC<AdminThemeContentEditorProps> = (
   const [galleryCaption, setGalleryCaption] = useState('');
   const [templateFields, setTemplateFields] = useState<TemplateFieldRecord[]>([]);
   const [editableFiles, setEditableFiles] = useState<EditableThemeFile[]>([]);
+  const [slotMappings, setSlotMappings] = useState<Record<string, string>>(
+    () => ({ ...(theme.editableConfig?.slotMappings || {}) }),
+  );
+  const [savedMappingsJson, setSavedMappingsJson] = useState<string>(
+    () => JSON.stringify(theme.editableConfig?.slotMappings || {}),
+  );
+  const [scanningFields, setScanningFields] = useState(false);
+  const [savingMappings, setSavingMappings] = useState(false);
+
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const awaitingScanRef = useRef(false);
+  const scanTimeoutRef = useRef<number | null>(null);
 
   // Code file editor state (for custom ZIP themes)
   const [selectedFilePath, setSelectedFilePath] = useState('');
   const [fileContent, setFileContent] = useState('');
   const [loadingFile, setLoadingFile] = useState(false);
   const [savingFile, setSavingFile] = useState(false);
+
+  const isCustomZipTheme = theme.componentKey.startsWith('custom:') || editableFiles.length > 0;
+  const hasUnsavedMappings = useMemo(
+    () => JSON.stringify(slotMappings) !== savedMappingsJson,
+    [slotMappings, savedMappingsJson],
+  );
 
   const loadContent = useCallback(async () => {
     setLoading(true);
@@ -173,6 +194,11 @@ export const AdminThemeContentEditor: React.FC<AdminThemeContentEditorProps> = (
       setSectionConfig({ ...DEFAULT_SECTION_CONFIG, ...(inv.sectionConfig || {}) });
       setGallery(Array.isArray(data.gallery) ? data.gallery : []);
       setTemplateFields(Array.isArray(data.templateFields) ? data.templateFields : []);
+      const initialMappings: Record<string, string> = {
+        ...(data.theme?.editableConfig?.slotMappings || {}),
+      };
+      setSlotMappings(initialMappings);
+      setSavedMappingsJson(JSON.stringify(initialMappings));
       const files: EditableThemeFile[] = Array.isArray(data.editableFiles) ? data.editableFiles : [];
       setEditableFiles(files);
       if (files.length > 0) {
@@ -192,6 +218,137 @@ export const AdminThemeContentEditor: React.FC<AdminThemeContentEditorProps> = (
   useEffect(() => {
     loadContent();
   }, [loadContent]);
+
+  useEffect(() => {
+    const handleMessage = async (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      const payload = event.data as {
+        type?: string;
+        fields?: Array<Record<string, unknown>>;
+      } | null;
+      if (!payload || payload.type !== 'jigsatech:template-schema') return;
+      if (!awaitingScanRef.current) return;
+
+      awaitingScanRef.current = false;
+      if (scanTimeoutRef.current !== null) {
+        window.clearTimeout(scanTimeoutRef.current);
+        scanTimeoutRef.current = null;
+      }
+
+      const detected = Array.isArray(payload.fields) ? payload.fields : [];
+      if (detected.length === 0) {
+        setScanningFields(false);
+        flash('error', 'Tidak ada kolom yang terbaca dari pratinjau template ini.');
+        return;
+      }
+
+      try {
+        const res = await authFetch(`/api/admin/themes/${theme.id}/fields`, {
+          method: 'PUT',
+          body: JSON.stringify({
+            fields: detected,
+            replace: true,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          flash('error', data.error || 'Gagal menyinkronkan kolom dari pratinjau.');
+          return;
+        }
+        const nextFields: TemplateFieldRecord[] = Array.isArray(data.templateFields)
+          ? data.templateFields
+          : [];
+        setTemplateFields(nextFields);
+        const customCount = nextFields.filter(
+          (f) =>
+            f.fieldKey.startsWith('coupleData.customTexts.') ||
+            f.fieldKey.startsWith('coupleData.customImages.'),
+        ).length;
+        flash(
+          'success',
+          `Sinkronisasi selesai: ${customCount} kolom khusus template tersimpan ke database.`,
+        );
+        onUpdated?.();
+      } catch {
+        flash('error', 'Terjadi kesalahan jaringan saat menyimpan hasil pemindaian kolom.');
+      } finally {
+        setScanningFields(false);
+      }
+    };
+
+    window.addEventListener('message', handleMessage);
+    return () => {
+      window.removeEventListener('message', handleMessage);
+      if (scanTimeoutRef.current !== null) {
+        window.clearTimeout(scanTimeoutRef.current);
+        scanTimeoutRef.current = null;
+      }
+    };
+  }, [authFetch, flash, onUpdated, theme.id]);
+
+  const handleScanFromPreview = () => {
+    if (!iframeRef.current?.contentWindow) {
+      flash('error', 'Pratinjau belum siap. Tunggu hingga tampilan selesai dimuat lalu coba lagi.');
+      return;
+    }
+    if (scanTimeoutRef.current !== null) {
+      window.clearTimeout(scanTimeoutRef.current);
+    }
+    awaitingScanRef.current = true;
+    setScanningFields(true);
+    iframeRef.current.contentWindow.postMessage(
+      { type: 'jigsatech:request-template-schema' },
+      window.location.origin,
+    );
+    scanTimeoutRef.current = window.setTimeout(() => {
+      if (awaitingScanRef.current) {
+        awaitingScanRef.current = false;
+        setScanningFields(false);
+        flash(
+          'error',
+          'Pratinjau tidak merespons pemindaian. Pastikan halaman pratinjau sudah terbuka penuh atau tema ini menggunakan template HTML/ZIP.',
+        );
+      }
+    }, 6500);
+  };
+
+  const handleSaveSlotMappings = async (silent = false): Promise<boolean> => {
+    setSavingMappings(true);
+    try {
+      const cleaned: Record<string, string> = {};
+      for (const [k, v] of Object.entries(slotMappings)) {
+        if (v && v.trim()) cleaned[k] = v.trim();
+      }
+      const res = await authFetch(`/api/admin/themes/${theme.id}/fields`, {
+        method: 'PUT',
+        body: JSON.stringify({ slotMappings: cleaned }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        if (!silent) flash('error', data.error || 'Gagal menyimpan pemetaan kolom.');
+        return false;
+      }
+      const saved: Record<string, string> = {
+        ...(data.editableConfig?.slotMappings || cleaned),
+      };
+      setSlotMappings(saved);
+      setSavedMappingsJson(JSON.stringify(saved));
+      if (Array.isArray(data.templateFields)) {
+        setTemplateFields(data.templateFields);
+      }
+      if (!silent) {
+        setPreviewNonce((n) => n + 1);
+        flash('success', 'Pemetaan kolom ke data standar berhasil disimpan.');
+        onUpdated?.();
+      }
+      return true;
+    } catch {
+      if (!silent) flash('error', 'Terjadi kesalahan jaringan saat menyimpan pemetaan kolom.');
+      return false;
+    } finally {
+      setSavingMappings(false);
+    }
+  };
 
   const loadFileContent = useCallback(
     async (filePath: string) => {
@@ -255,6 +412,9 @@ export const AdminThemeContentEditor: React.FC<AdminThemeContentEditorProps> = (
       }
       if (data.invitation) {
         setInvitation(data.invitation);
+      }
+      if (hasUnsavedMappings) {
+        await handleSaveSlotMappings(true);
       }
       setPreviewNonce((n) => n + 1);
       flash('success', `Isi template "${theme.name}" berhasil disimpan.`);
@@ -467,14 +627,61 @@ export const AdminThemeContentEditor: React.FC<AdminThemeContentEditorProps> = (
   };
 
   const previewUrl = invitation?.slug
-    ? `/${invitation.slug}?to=Tamu+Kehormatan&v=${previewNonce}`
+    ? `/${invitation.slug}?to=Tamu+Kehormatan&preview=1&v=${previewNonce}`
     : '';
+  const publicDemoUrl = invitation?.slug
+    ? `/${invitation.slug}?to=Tamu+Kehormatan`
+    : '';
+
+  const groupedMappingOptions = useMemo(() => {
+    const byKind = {
+      text: new Map<string, typeof STANDARD_SLOT_MAPPING_OPTIONS>(),
+      image: new Map<string, typeof STANDARD_SLOT_MAPPING_OPTIONS>(),
+    };
+    const pushOption = (
+      targetMap: Map<string, typeof STANDARD_SLOT_MAPPING_OPTIONS>,
+      opt: (typeof STANDARD_SLOT_MAPPING_OPTIONS)[number],
+    ) => {
+      const list = targetMap.get(opt.group) || [];
+      list.push(opt);
+      targetMap.set(opt.group, list);
+    };
+    for (const opt of STANDARD_SLOT_MAPPING_OPTIONS) {
+      if (opt.kind === 'text' || opt.kind === 'any') {
+        pushOption(byKind.text, opt);
+      }
+      if (opt.kind === 'image' || opt.kind === 'any') {
+        pushOption(byKind.image, opt);
+      }
+    }
+    return {
+      text: Array.from(byKind.text.entries()),
+      image: Array.from(byKind.image.entries()),
+    };
+  }, []);
+
+  const mappingLabelByValue = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const opt of STANDARD_SLOT_MAPPING_OPTIONS) {
+      map.set(opt.value, opt.label);
+    }
+    return map;
+  }, []);
+
+  const mappedCustomFieldCount = useMemo(
+    () =>
+      customFields.filter((f) => {
+        const slotKey = f.fieldKey.replace(/^coupleData\.(customTexts|customImages)\./, '');
+        return Boolean(slotMappings[slotKey]);
+      }).length,
+    [customFields, slotMappings],
+  );
 
   const tabs: Array<{ id: EditorTab; label: string; icon: React.ComponentType<{ className?: string; strokeWidth?: number }>; badge?: number }> = [
     { id: 'couple', label: 'Mempelai & Sampul', icon: Users },
     { id: 'events', label: 'Acara & Kisah', icon: Calendar },
     { id: 'media', label: 'Galeri, Amplop & Musik', icon: ImageIcon },
-    ...(customFields.length > 0
+    ...(customFields.length > 0 || isCustomZipTheme
       ? [{ id: 'custom' as const, label: 'Kolom Khusus', icon: Layers, badge: customFields.length }]
       : []),
     ...(editableFiles.length > 0
@@ -513,9 +720,9 @@ export const AdminThemeContentEditor: React.FC<AdminThemeContentEditorProps> = (
         </div>
 
         <div className="flex items-center gap-2 flex-wrap shrink-0">
-          {previewUrl && (
+          {publicDemoUrl && (
             <a
-              href={previewUrl}
+              href={publicDemoUrl}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-neutral-300 rounded-md text-neutral-700 hover:bg-neutral-50 transition-colors"
@@ -1453,111 +1660,223 @@ export const AdminThemeContentEditor: React.FC<AdminThemeContentEditorProps> = (
             )}
 
             {/* TAB 4: KOLOM KHUSUS TEMPLATE */}
-            {activeTab === 'custom' && customFields.length > 0 && (
+            {activeTab === 'custom' && (customFields.length > 0 || isCustomZipTheme) && (
               <div className="bg-white border border-neutral-200 rounded-md p-5 space-y-4">
-                <div>
-                  <h3 className="text-sm font-semibold text-neutral-900">
-                    Kolom Khusus Template ({customFields.length})
-                  </h3>
-                  <p className="text-xs text-neutral-500 mt-0.5">
-                    Slot teks dan gambar tambahan yang terdeteksi otomatis dari struktur template ini.
-                  </p>
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-neutral-900">
+                      Kolom Khusus Template ({customFields.length})
+                    </h3>
+                    <p className="text-xs text-neutral-500 mt-0.5">
+                      Pindai slot langsung dari DOM pratinjau agar 100% sinkron, lalu hubungkan slot ke data standar agar otomatis mengikuti form klien.
+                    </p>
+                    {customFields.length > 0 && (
+                      <p className="text-[11px] text-neutral-500 mt-1">
+                        Terhubung ke data standar:{' '}
+                        <span className="font-medium text-neutral-800">
+                          {mappedCustomFieldCount}
+                        </span>{' '}
+                        dari {customFields.length} kolom
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap shrink-0">
+                    {isCustomZipTheme && (
+                      <button
+                        type="button"
+                        onClick={handleScanFromPreview}
+                        disabled={scanningFields || !previewUrl}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-neutral-300 rounded-md text-neutral-800 bg-white hover:bg-neutral-50 disabled:opacity-50 transition-colors"
+                      >
+                        {scanningFields ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.5} />
+                        ) : (
+                          <ScanSearch className="w-3.5 h-3.5" strokeWidth={1.5} />
+                        )}
+                        <span>
+                          {scanningFields ? 'Memindai...' : 'Pindai Ulang Kolom dari Preview'}
+                        </span>
+                      </button>
+                    )}
+                    {customFields.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => handleSaveSlotMappings(false)}
+                        disabled={savingMappings || !hasUnsavedMappings}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-neutral-900 text-white rounded-md hover:bg-neutral-800 disabled:opacity-40 transition-colors"
+                      >
+                        {savingMappings ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.5} />
+                        ) : (
+                          <Link2 className="w-3.5 h-3.5" strokeWidth={1.5} />
+                        )}
+                        <span>{savingMappings ? 'Menyimpan...' : 'Simpan Pemetaan'}</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
 
-                <div className="space-y-4">
-                  {customFields.map((field) => {
-                    const isImage = field.fieldKey.startsWith('coupleData.customImages.');
-                    const slotKey = field.fieldKey.replace(
-                      /^coupleData\.(customTexts|customImages)\./,
-                      '',
-                    );
-                    const currentVal = isImage
-                      ? coupleData.customImages?.[slotKey] ?? field.defaultValue ?? ''
-                      : coupleData.customTexts?.[slotKey] ?? field.defaultValue ?? '';
+                {customFields.length === 0 ? (
+                  <div className="p-6 text-center border border-dashed border-neutral-200 rounded-md space-y-2">
+                    <p className="text-xs text-neutral-600">
+                      Belum ada kolom khusus yang tersimpan untuk template ini.
+                    </p>
+                    <p className="text-[11px] text-neutral-400">
+                      Klik &ldquo;Pindai Ulang Kolom dari Preview&rdquo; setelah pratinjau di kanan selesai dimuat untuk membaca semua slot teks, foto, dan embed peta.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    {customFields.map((field) => {
+                      const isImage = field.fieldKey.startsWith('coupleData.customImages.');
+                      const slotKey = field.fieldKey.replace(
+                        /^coupleData\.(customTexts|customImages)\./,
+                        '',
+                      );
+                      const mappedTarget = slotMappings[slotKey] || '';
+                      const mappedTargetLabel = mappedTarget
+                        ? mappingLabelByValue.get(mappedTarget) || mappedTarget
+                        : '';
+                      const optionGroups = isImage
+                        ? groupedMappingOptions.image
+                        : groupedMappingOptions.text;
+                      const currentVal = isImage
+                        ? coupleData.customImages?.[slotKey] ?? field.defaultValue ?? ''
+                        : coupleData.customTexts?.[slotKey] ?? field.defaultValue ?? '';
 
-                    return (
-                      <div key={field.fieldKey} className="space-y-1.5 pb-3 border-b border-neutral-100 last:border-b-0">
-                        <div className="flex items-center justify-between gap-2">
-                          <label className="text-xs font-medium text-neutral-800">
-                            {field.label || slotKey}
-                          </label>
-                          <span className="text-[10px] text-neutral-400">
-                            {field.sectionName} · {isImage ? 'Gambar' : 'Teks'}
-                          </span>
-                        </div>
+                      return (
+                        <div
+                          key={field.fieldKey}
+                          className="space-y-2 pb-4 border-b border-neutral-100 last:border-b-0"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <label className="text-xs font-medium text-neutral-800 block">
+                                {field.label || slotKey}
+                              </label>
+                              <span className="text-[10px] font-mono text-neutral-400 break-all">
+                                {slotKey}
+                              </span>
+                            </div>
+                            <span className="text-[10px] text-neutral-400 shrink-0">
+                              {field.sectionName} · {isImage ? 'Gambar' : 'Teks'}
+                            </span>
+                          </div>
 
-                        {isImage ? (
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-col sm:flex-row sm:items-center gap-2 bg-neutral-50 border border-neutral-200/80 rounded-md px-2.5 py-2">
+                            <div className="flex items-center gap-1.5 text-[11px] font-medium text-neutral-600 shrink-0">
+                              <Link2 className="w-3.5 h-3.5 text-neutral-500" strokeWidth={1.5} />
+                              <span>Hubungkan ke Data Standar:</span>
+                            </div>
+                            <select
+                              value={mappedTarget}
+                              onChange={(e) => {
+                                const nextVal = e.target.value;
+                                setSlotMappings((prev) => {
+                                  const next = { ...prev };
+                                  if (!nextVal) {
+                                    delete next[slotKey];
+                                  } else {
+                                    next[slotKey] = nextVal;
+                                  }
+                                  return next;
+                                });
+                              }}
+                              className="flex-1 px-2.5 py-1.5 text-xs bg-white border border-neutral-300 rounded focus:outline-none focus:border-neutral-900"
+                            >
+                              <option value="">Manual / Teks Bebas (Tidak Terhubung)</option>
+                              {optionGroups.map(([groupName, items]) => (
+                                <optgroup key={groupName} label={groupName}>
+                                  {items.map((opt) => (
+                                    <option key={opt.value} value={opt.value}>
+                                      {opt.label}
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              ))}
+                            </select>
+                          </div>
+
+                          {mappedTarget && (
+                            <p className="text-[11px] text-emerald-700 bg-emerald-50 border border-emerald-200/70 rounded px-2.5 py-1.5">
+                              Otomatis terisi dari <span className="font-medium">{mappedTargetLabel}</span>. Kolom ini tidak akan tampil ganda di bagian Kolom Tambahan dasbor klien.
+                            </p>
+                          )}
+
+                          {isImage ? (
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="text"
+                                value={currentVal}
+                                onChange={(e) =>
+                                  setCoupleData((prev) => ({
+                                    ...prev,
+                                    customImages: {
+                                      ...(prev.customImages || {}),
+                                      [slotKey]: e.target.value,
+                                    },
+                                  }))
+                                }
+                                placeholder={mappedTarget ? 'Opsional: isi jika ingin menimpa gambar standar di demo' : 'URL gambar...'}
+                                className="flex-1 px-3 py-2 text-xs border border-neutral-300 rounded-md"
+                              />
+                              <label className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-neutral-300 rounded-md bg-white hover:bg-neutral-50 cursor-pointer shrink-0">
+                                <Upload className="w-3.5 h-3.5" strokeWidth={1.5} />
+                                <span>{uploadingKey === `ci-${slotKey}` ? '...' : 'Unggah'}</span>
+                                <input
+                                  type="file"
+                                  accept="image/*"
+                                  className="sr-only"
+                                  onChange={(e) =>
+                                    handleImageUpload(`ci-${slotKey}`, e.target.files?.[0], (url) =>
+                                      setCoupleData((prev) => ({
+                                        ...prev,
+                                        customImages: {
+                                          ...(prev.customImages || {}),
+                                          [slotKey]: url,
+                                        },
+                                      })),
+                                    )
+                                  }
+                                />
+                              </label>
+                            </div>
+                          ) : currentVal.length > 90 ? (
+                            <textarea
+                              rows={3}
+                              value={currentVal}
+                              onChange={(e) =>
+                                setCoupleData((prev) => ({
+                                  ...prev,
+                                  customTexts: {
+                                    ...(prev.customTexts || {}),
+                                    [slotKey]: e.target.value,
+                                  },
+                                }))
+                              }
+                              className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-md"
+                            />
+                          ) : (
                             <input
                               type="text"
                               value={currentVal}
                               onChange={(e) =>
                                 setCoupleData((prev) => ({
                                   ...prev,
-                                  customImages: {
-                                    ...(prev.customImages || {}),
+                                  customTexts: {
+                                    ...(prev.customTexts || {}),
                                     [slotKey]: e.target.value,
                                   },
                                 }))
                               }
-                              className="flex-1 px-3 py-2 text-xs border border-neutral-300 rounded-md"
+                              className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-md"
                             />
-                            <label className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-neutral-300 rounded-md bg-white hover:bg-neutral-50 cursor-pointer shrink-0">
-                              <Upload className="w-3.5 h-3.5" strokeWidth={1.5} />
-                              <span>{uploadingKey === `ci-${slotKey}` ? '...' : 'Unggah'}</span>
-                              <input
-                                type="file"
-                                accept="image/*"
-                                className="sr-only"
-                                onChange={(e) =>
-                                  handleImageUpload(`ci-${slotKey}`, e.target.files?.[0], (url) =>
-                                    setCoupleData((prev) => ({
-                                      ...prev,
-                                      customImages: {
-                                        ...(prev.customImages || {}),
-                                        [slotKey]: url,
-                                      },
-                                    })),
-                                  )
-                                }
-                              />
-                            </label>
-                          </div>
-                        ) : currentVal.length > 90 ? (
-                          <textarea
-                            rows={3}
-                            value={currentVal}
-                            onChange={(e) =>
-                              setCoupleData((prev) => ({
-                                ...prev,
-                                customTexts: {
-                                  ...(prev.customTexts || {}),
-                                  [slotKey]: e.target.value,
-                                },
-                              }))
-                            }
-                            className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-md"
-                          />
-                        ) : (
-                          <input
-                            type="text"
-                            value={currentVal}
-                            onChange={(e) =>
-                              setCoupleData((prev) => ({
-                                ...prev,
-                                customTexts: {
-                                  ...(prev.customTexts || {}),
-                                  [slotKey]: e.target.value,
-                                },
-                              }))
-                            }
-                            className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-md"
-                          />
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
 
@@ -1640,21 +1959,40 @@ export const AdminThemeContentEditor: React.FC<AdminThemeContentEditorProps> = (
                     Otomatis diperbarui setelah Anda menyimpan perubahan
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setPreviewNonce((n) => n + 1)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs text-neutral-600 border border-neutral-200 rounded hover:bg-neutral-50 hover:text-neutral-900 transition-colors"
-                  title="Muat ulang pratinjau"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" strokeWidth={1.5} />
-                  <span>Segarkan</span>
-                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {isCustomZipTheme && previewUrl && (
+                    <button
+                      type="button"
+                      onClick={handleScanFromPreview}
+                      disabled={scanningFields}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs text-neutral-700 border border-neutral-200 rounded hover:bg-neutral-50 hover:text-neutral-900 disabled:opacity-50 transition-colors"
+                      title="Pindai ulang daftar kolom langsung dari DOM pratinjau"
+                    >
+                      {scanningFields ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.5} />
+                      ) : (
+                        <ScanSearch className="w-3.5 h-3.5" strokeWidth={1.5} />
+                      )}
+                      <span>Pindai</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setPreviewNonce((n) => n + 1)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs text-neutral-600 border border-neutral-200 rounded hover:bg-neutral-50 hover:text-neutral-900 transition-colors"
+                    title="Muat ulang pratinjau"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" strokeWidth={1.5} />
+                    <span>Segarkan</span>
+                  </button>
+                </div>
               </div>
 
               <div className="p-4 bg-neutral-100/70 flex justify-center">
                 {previewUrl ? (
                   <div className="w-full max-w-[380px] h-[640px] bg-white rounded-2xl border border-neutral-300 shadow-sm overflow-hidden">
                     <iframe
+                      ref={iframeRef}
                       key={previewNonce}
                       src={previewUrl}
                       title={`Pratinjau ${theme.name}`}
